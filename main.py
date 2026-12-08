@@ -27,6 +27,22 @@ ALLOWED_ORIGINS = _list(
 )
 # A contract is open unless its current_status is one of these (empty/NULL counts as open).
 CLOSED_STATUSES = _list("CLOSED_STATUSES", "closed")
+# Only contracts in Denmark are shown. A contract is left out when its enrichment names a
+# country (location_country) that is not one of these spellings, or when the listing's own
+# location ends in something else after its last comma (e.g. "Stockholm, Sweden"); Danish
+# regions ("…, Region Hovedstaden") count as Denmark. Contracts with no country and no
+# comma (e.g. "Remote" or no location given) stay in. Compared case-insensitively.
+DENMARK_NAMES = [v.lower() for v in _list("DENMARK_NAMES", "Denmark,Danmark,DK")]
+# A location that is just another country's name (e.g. "Sweden") is left out too.
+OTHER_COUNTRIES = [v.lower() for v in _list(
+    "OTHER_COUNTRIES",
+    "Sweden,Sverige,Norway,Norge,Finland,Suomi,Iceland,Germany,Deutschland,Poland,Polska,"
+    "France,United Kingdom,UK,England,Ireland,Netherlands,Belgium,Luxembourg,Switzerland,"
+    "Austria,Spain,Portugal,Italy,Czech Republic,Czechia,Hungary,Romania,Bulgaria,Estonia,"
+    "Latvia,Lithuania,Ukraine,India,United States,USA,Canada,Brazil,Mexico,Egypt,Morocco,"
+    "Saudi Arabia,United Arab Emirates,UAE,Oman,Qatar,Singapore,Malaysia,Thailand,Vietnam,"
+    "Philippines,China,Japan,Australia",
+)]
 # Where industry comes from:
 #   "classification" (default): canonical_contracts.industry, written by the worker. It applies the
 #     enrichment confidence threshold and keyword fallbacks; 'Unknown' means not disclosed.
@@ -150,6 +166,12 @@ WITH latest_enrichment AS (
            LEFT(cc.first_seen_at, 10)::date AS first_seen_day
     FROM canonical_contracts cc
     LEFT JOIN latest_enrichment le ON le.canonical_contract_id = cc.id
+    WHERE (NULLIF(TRIM(le.ej ->> 'location_country'), '') IS NULL
+           OR LOWER(TRIM(le.ej ->> 'location_country')) = ANY(%(dk)s))
+      AND LOWER(TRIM(COALESCE(cc.location_text, ''))) <> ALL(%(other)s)
+      AND (POSITION(',' IN COALESCE(cc.location_text, '')) = 0
+           OR LOWER(TRIM(REGEXP_REPLACE(cc.location_text, '^.*,', ''))) = ANY(%(dk)s)
+           OR TRIM(REGEXP_REPLACE(cc.location_text, '^.*,', '')) ILIKE 'region %%')
 )
 """
 )
@@ -178,7 +200,8 @@ def _fix_text(value):
 
 
 def run(sql: str, params: dict | None = None) -> list[dict]:
-    p = {"ik": INDUSTRY_KEY, "rk": ROLE_KEY, "closed": CLOSED_STATUSES, "nd": NOT_DISCLOSED}
+    p = {"ik": INDUSTRY_KEY, "rk": ROLE_KEY, "closed": CLOSED_STATUSES, "nd": NOT_DISCLOSED, "dk": DENMARK_NAMES,
+         "other": OTHER_COUNTRIES}
     p.update(params or {})
     with pool.connection() as conn:
         rows = conn.execute(sql, p).fetchall()
